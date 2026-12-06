@@ -1,57 +1,39 @@
-import fastapi
-from fastapi import FastAPI, Request
-import uvicorn
-import joblib
 from contextlib import asynccontextmanager
-from pathlib import Path
-import numpy as np
-import tensorflow as tf
-from api.schemas import DataModel
+from typing import Any
 
-ROOT_DIR = Path(__file__).parent.parent.parent
-print(ROOT_DIR)
+from fastapi import FastAPI, HTTPException, Request
+
+from src.api.schemas import DataModel
+from src.modeling.predictor import FraudPredictor, InvalidTransactionError
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # TensorFlow/Keras modeli ve joblib ile kaydedilmiş scaler/threshold dosyalarının yüklenmesi
-    app.state.best_threshold = joblib.load(ROOT_DIR / "notebooks" / "best_threshold.pkl")
-    app.state.model = tf.keras.models.load_model(ROOT_DIR / "best_dnn_model.keras")
-    app.state.scalerAmount = joblib.load(ROOT_DIR / "notebooks" / "robust_scaler_amount.pkl")
-    app.state.scalerTime = joblib.load(ROOT_DIR / "notebooks" / "robust_scaler_time.pkl")
-    
+    app.state.predictor = FraudPredictor.load()
     yield
 
-    # -- SHUTDOWN
-    pass
 
 app = FastAPI(lifespan=lifespan)
 
-@app.post("/predict")
-async def predict(data: DataModel, request: Request):
-    input_data = np.array([[
-        data.Time, data.V1, data.V2, data.V3, data.V4, data.V5, 
-        data.V6, data.V7, data.V8, data.V9, data.V10, data.V11, 
-        data.V12, data.V13, data.V14, data.V15, data.V16, data.V17, 
-        data.V18, data.V19, data.V20, data.V21, data.V22, data.V23, 
-        data.V24, data.V25, data.V26, data.V27, data.V28, data.Amount
-    ]])
-    
-    scaled_amount = request.app.state.scalerAmount.transform([[data.Amount]])
-    scaled_time = request.app.state.scalerTime.transform([[data.Time]])
-    
-    # Time (0. indeks) ve Amount (29. indeks) değerlerini scale edilmiş halleriyle güncelleme
-    input_data[0, 0] = scaled_time[0, 0]
-    input_data[0, 29] = scaled_amount[0, 0]
 
-    # Keras modeli ile çıkarım (Inference)
-    # Keras .predict() metodu ikili sınıflandırmada (sigmoid) shape: (1, 1) döner.
-    preds = request.app.state.model.predict(input_data)
-    fraud_probability = float(preds[0][0])
-    
-    # Best threshold değerine göre sınıf tahmini yapma
-    prediction = int(fraud_probability >= request.app.state.best_threshold)
-    
-    return {
-        "fraud_probability": fraud_probability,
-        "prediction": prediction  
-    }
+@app.post("/predict")
+async def predict(data: DataModel, request: Request) -> dict[str, Any]:
+    try:
+        return request.app.state.predictor.predict(data.model_dump())
+    except InvalidTransactionError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+# ---------------------------------------------------------------------------
+# HTTP API açıklaması
+# ---------------------------------------------------------------------------
+# FastAPI uygulaması /predict yolunu model tahmini için sunar. lifespan(app),
+# uygulama başlarken FraudPredictor.load() çağrısıyla modeli ve scaler'ları bir
+# kez yükleyip app.state.predictor alanında tutar; shutdown/başlangıç yönetimini
+# FastAPI lifespan bağlamı yürütür.
+# predict(data, request) için data, schemas.DataModel ile doğrulanmış 30 ham
+# sayısal alandır; request, aynı uygulama örneğinde saklanan predictor'a erişir.
+# Başarılı sonuç JSON olarak fraud_probability ve 0/1 prediction alanlarıyla
+# döner. Model girdi doğrulama hatası HTTP 422 (Unprocessable Entity) olur.
+# Uygulama tek başına Kafka tüketmez; Kafka mesajları consumer modülünde işlenir.
+# README'deki varsayılan uvicorn komutu API'yi localhost:8000 üzerinde açar.

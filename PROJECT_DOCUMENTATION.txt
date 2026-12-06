@@ -1,0 +1,359 @@
+MLOPS RISK ENGINE - PROJE DOKUMANTASYONU
+=========================================
+
+1. PROJENIN AMACI
+-----------------
+Bu proje, kredi karti islemlerini ikili siniflandirma yapan egitilmis bir
+TensorFlow/Keras modeliyle puanlar. Ayni tahmin mantigina iki yoldan ulasilir:
+
+1) Kafka akisi: CSV producer'i islemleri Kafka'ya yollar; consumer mesajlari
+   dogrular, modelden tahmin alir ve sonucu terminale ve JSONL log dosyasina yazar.
+2) HTTP API: FastAPI POST /predict isteginden tek bir islem alir ve ayni model
+   ile olasilik ve sinif sonucunu JSON olarak dondurur.
+
+Bu iki yol ayni FraudPredictor sinifini kullandigi icin on isleme, ozellik sirasi
+ve karar esigi ortak kalir. Proje bir islem icin tahmin uretir; banka karar
+motoru, islem engelleme sistemi veya insan incelemesinin yerine gecmez.
+
+
+2. PROJE DOSYALARI VE GOREVLERI
+-------------------------------
+
+data/creditcard.csv
+  Producer'in sirayla okudugu veri dosyasi. Bu proje dizininde bulunmalidir;
+  veri dosyasi Git'e dahil edilmez. Beklenen sutunlar Time, V1-V28, Amount ve
+  egitim etiketini tasiyan Class'tir. Producer Class alanini gondermez.
+
+notebooks/model.ipynb
+  Veri inceleme/gorsellestirme, istatistiksel analiz, egitim/test ayirma,
+  olcekleme, SMOTE ile egitim verisi dengeleme, sinir agi egitimi ve model
+  degerlendirme adimlarini barindirir. Notebook'un kullandigi goreli dosya
+  yollarinin dogru calismasi icin calisma dizini notebooks/ olmalidir.
+  Notebook'un sonundaki aciklama hucreleri egitim yaklasimini anlatir; kod
+  hucrelerindeki gercek parametreler bu metinlerden farkliysa kod esas alinir.
+
+notebooks/best_dnn_model.keras
+  Egitilmis siniflandirici. Uygulama tarafinda FraudPredictor.load() ile yuklenir.
+
+notebooks/robust_scaler_amount.pkl
+notebooks/robust_scaler_time.pkl
+  Egitim verisine fit edilmis Amount ve Time RobustScaler nesneleri. Canli tahmin
+  sirasinda ayni donusumlerin kullanilmasi dagilim uyumunu korur.
+
+notebooks/best_threshold.pkl
+  Olasiligi 0 veya 1 sinifina cevirmek icin kullanilan esik degeri.
+
+src/modeling/predictor.py
+  Ham islem alanlarini denetler, Amount ve Time'i scaler'lardan gecirir, model
+  ozelliklerini beklenen sirada hazirlar ve tahmini ortak arayuzle sunar.
+
+src/streaming/producer.py
+  CSV satirlarini Kafka mesajlarina donusturur ve transactions konusuna yollar.
+
+src/streaming/consumer.py
+  Kafka mesajlarini okur, Pydantic ile dogrular, tahmin alir, offset commit eder
+  ve sonuc/gecersiz mesaj ozetini logs/predictions.jsonl dosyasina yazar.
+
+src/api/schemas.py
+  HTTP ve Kafka girdisi icin gereken 30 ham sayisal alani tanimlayan Pydantic
+  DataModel semasini icerir.
+
+src/api/main.py
+  FastAPI uygulamasini ve POST /predict uc noktasini tanimlar; model uygulama
+  baslangicinda bir kez yuklenir.
+
+tests/
+  Ortak on isleme, producer mesaj yapisi/tekrar oynatma ve consumer loglama
+  davranisini broker/model servisi baslatmadan test eden unittest dosyalari.
+
+docker-compose.yml
+  Kafka ve ZooKeeper servislerini Docker Compose ile baslatir.
+
+requirements.txt
+  Python bagimliliklarini listeler. Kafka istemcisi icin kafka-python>=3.0.13
+  gerekir.
+
+README.md
+  Hizli baslangic ve temel calistirma komutlarini icerir.
+
+CORRECTION_REPORT.txt
+  Onceki uygulama duzeltmelerinin ve dogrulama adimlarinin ozetidir.
+
+
+3. MODELIN GIRDİ SOZLESMESI
+---------------------------
+Producer/API'nin ham girdi alanlari toplam 30 adettir:
+
+  Time, V1, V2, ..., V28, Amount
+
+Class egitim hedefidir; tahmin sirasinda giris ozelligi degildir ve producer
+mesajinda bulunmaz. Notebook'ta Amount ve Time ayri RobustScaler nesneleriyle
+olceklenir. V1-V28 degerleri oldugu gibi kullanilir.
+
+Modelin bekledigi kesin sutun sirasi ve sayisi:
+
+  V1, V2, ..., V28, scaled_Amount, scaled_Time  (toplam 30 ozellik)
+
+FraudPredictor.prepare_input() giris alanlarini sayisal ve sonlu degerler olarak
+denetler. Eksik, metin/numeric olmayan veya NaN/sonsuz degerler gecersiz kabul
+edilir. Hazirlanan model girdisi (1, 30) boyutlu float32 dizisidir. Kayitli
+modelin de 30 ozellik kabul ettigi yukleme sirasinda kontrol edilir.
+
+FraudPredictor.predict() su JSON benzeri sonucu dondurur:
+
+  {
+    "fraud_probability": 0.0 ile 1.0 arasinda model olasiligi,
+    "prediction": 0 veya 1
+  }
+
+Sinif sonucu olasilik kayitli best_threshold.pkl esigine esit veya buyukse 1,
+daha kucukse 0 olur. Sinif degeri "Class" alaninin kopyasi degildir; modelin
+tahmini sonucudur.
+
+
+4. EGITIM NOTEBOOK'U VE ARTEFAKTLAR
+-----------------------------------
+Notebook veri setini inceler, grafik ve istatistiksel analizler uretir, sonra
+Class hedefini ayirarak stratified train/test bolmesi yapar. Kod once %20 test
+ayirir; kalan train_val bolumunun %20'sini validation olarak ayirir. Bu, toplam
+verinin yaklasik %64 train, %16 validation ve %20 test olmasi demektir.
+
+Amount ve Time RobustScaler'lari yalnizca train bolumunde fit edilir. Validation
+ve test verilerine bu sabit scaler'larla yalnizca transform uygulanir. Bu
+yaklasim test/validation istatistiklerinin scaler egitimine sizmasini onler.
+
+SMOTE sadece egitim bolumunu yeniden ornekler. Notebook kodundaki gercek
+sampling_strategy degeri 0.20 ve random_state degeri 42'dir. Notebook'un
+aciklayici metninde 0.30 olarak gecen bir ifade bulunabilir; calisan kodda
+0.20 kullanilir.
+
+Sinir agi mimarisi:
+  - Girdi boyutu: egitim ozelliklerinin sayisi (30)
+  - Gizli katmanlar: 64 ve 32 nöron, ReLU aktivasyonu
+  - Cikis: 1 nöron, sigmoid aktivasyonu
+  - Optimizer: Adam, learning_rate=0.001
+  - Kayip: binary_crossentropy
+  - Metrikler: precision, recall ve PR-AUC
+  - Egitim: en fazla 100 epoch, batch_size=16
+  - Dengesiz siniflar: balanced class weights
+  - ModelCheckpoint: egitim loss degerini izler ve en iyi modeli
+    best_dnn_model.keras adiyla kaydeder.
+
+Notebook'ta precision-recall/F1 verisinden esik hesaplayan bir hucre de vardir.
+Ancak daha sonraki kaydetme hucre kodu best_threshold degiskenine dogrudan
+0.30 atar ve bu degeri best_threshold.pkl dosyasina yazar. Uygulamanin canli
+siniflandirma esigi kayitli dosyadan yuklenir; dolayisiyla son kaydetme
+hucre kodundaki deger 0.30'dur.
+
+Notebook'u yeniden calistirirken notebooks/ calisma dizinini kullanin. CSV icin
+goreli yol ../data/creditcard.csv'dir; model ve scaler dosyalari notebook'un
+calisma dizinine gore goreli adlarla kaydedilir. Uygulama artefaktlari
+notebooks/ altinda arar. Notebook'un tum hucrelerini yeniden calistirmak egitim
+ve artefakt dosyalarini yeniden olusturabilir; bu islem tahmin servislerinin
+calismasi icin gerekli degildir.
+
+
+5. KAFKA AKISININ CALISMA SEKLI
+-------------------------------
+1) Docker Compose ZooKeeper ve Kafka broker'ini baslatir.
+2) Consumer transactions konusuna fraud-detection consumer group'u ile baglanir.
+3) Producer data/creditcard.csv dosyasini pandas ile okur ve satirlari kaynak
+   dosyadaki sirayla isler.
+4) Her mesaj yalnizca Time, V1-V28 ve Amount alanlarini float degerler olarak
+   tasir; Class gonderilmez.
+5) Consumer JSON'u acar, DataModel semasiyla dogrular ve ortak predictor'a verir.
+6) Basarili tahmin JSONL loguna yazilir ve islenen Kafka offset'i commit edilir.
+   Semasi/ozellikleri gecersiz mesajlar status=invalid ozetiyle kaydedilip commit
+   edilir; bu tur mesajlar consumer grubunu ayni kayitta tutmaz.
+
+Producer varsayilan olarak CSV'nin tamamini bir kez okur ve mesajlar arasinda
+1 saniye bekler. --max-rows N CSV'den yalnizca ilk N satiri okur. --delay-seconds
+S bekleme araligini saniye cinsinden ayarlar. --loop secenegi secilen satirlari
+dosya basindan tekrar tekrar yollar; Ctrl+C ile durdurulur. --loop olmadan
+producer tek gecis sonrasi kapanir. Kafka gonderim hatasi olusursa ilgili hata
+terminalde yazilir ve producer sonraki satira devam eder.
+
+284,807 satirlik tam veri dosyasi 1 saniye gecikmeyle tek turda yaklasik
+284,807 saniye (79 saat) surer; --loop aciksa her tur bitiminde ilk satira
+doner. Hizli deneme icin ornegin --max-rows 5 --delay-seconds 0 kullanin.
+
+Consumer auto-commit kullanmaz; her basarili/gecersiz islemden sonra commit
+yapar. auto_offset_reset="earliest", yalnizca consumer group icin kayitli offset
+yoksa baslangic noktasini belirler. Daha once commit edilmis offset'ler varsa
+consumer yeniden baslatildiginda group'un kaldigi noktadan devam etmesi beklenir.
+
+
+6. KAFKA SONUCLARI VE CANLI LOG
+-------------------------------
+Consumer tahmin ve hata ozetlerini hem calistigi terminale hem proje kokune gore
+logs/predictions.jsonl dosyasina ekler. Her satir tek bir JSON kaydidir. Ornek
+basarili kayit alanlari:
+
+  timestamp, topic, partition, offset, status,
+  fraud_probability, prediction
+
+timestamp UTC ISO formatindadir. Gecersiz kayitlarda status=invalid ve dogrulama
+hatasina ait ozet alan bulunur. Ham islem ozellikleri loga yazilmaz. Log dosyasi
+consumer baslayinca olusturulur; .gitignore tarafindan Git disinda tutulur.
+
+PowerShell'de yeni kayitlari canli izlemek icin proje kokunde:
+
+  Get-Content .\logs\predictions.jsonl -Tail 10 -Wait
+
+Dosyayi okumak icin consumer'in log yazmis olmasi gerekir. Producer'in terminal
+ciktisi [SENT] satirlarini, consumer terminali ise tahmin JSON kayitlarini gosterir.
+
+
+7. HTTP TAHMIN API'SI
+---------------------
+FastAPI servisi Kafka'dan mesaj tuketmez; Kafka yolundan bagimsiz bir HTTP
+tahmin arayuzudur.
+
+  POST http://127.0.0.1:8000/predict
+
+Istek JSON govdesi Time, V1-V28 ve Amount olmak uzere zorunlu 30 sayisal alan
+icermelidir. Class gonderilmez. Ornek govde seklinin kisaltilmis gosterimi:
+
+  {
+    "Time": 0.0,
+    "V1": 0.0, "V2": 0.0, "...": "...", "V28": 0.0,
+    "Amount": 149.62
+  }
+
+Gercek istekte "..." yerine V3-V27 alanlari da ayri ayri bulunmalidir. Basarili
+yanit fraud_probability ve prediction alanlarini dondurur. Sayisal/alan
+dogrulama hatalari FastAPI/Pydantic tarafindan reddedilir; predictor'in kendi
+girdi hatasi HTTP 422 olarak gonderilir. FastAPI Swagger arayuzu varsayilan
+olarak http://127.0.0.1:8000/docs adresindedir.
+
+Model ve scaler'lar uygulama baslangicinda bir kez yuklenir; artefaktlar eksikse
+servis baslayamaz. API portu uvicorn komutunda --port ile degistirilebilir.
+
+
+8. PORTLAR VE SERVISLER
+-----------------------
+Servis/arayuz           Port     Erisim
+----------------------  -------  ---------------------------------------------
+Kafka                   9092     Host makineden localhost:9092
+ZooKeeper               2181     Compose agi icinde; host portu yayinlanmiyor
+FastAPI / Uvicorn       8000     Varsayilan yerel HTTP portu (compose disinda)
+
+docker-compose.yml Kafka icin 9092:9092 port eslemesi tanimlar ve broker'i
+PLAINTEXT://localhost:9092 adresinde duyurur. ZooKeeper, Kafka konteyneri
+tarafindan zookeeper:2181 adresinde kullanilir. API Docker Compose hizmeti
+degildir; yerel Python sureci olarak 8000 portunda baslatilir. 8000 portu doluysa
+API komutundaki --port degerini degistirin.
+
+Kafka topic: transactions
+Kafka consumer group: fraud-detection
+
+
+9. KURULUM VE UCTAN UCA CALISTIRMA (WINDOWS / POWERSHELL)
+---------------------------------------------------------
+Komutlari proje kokunde calistirin. Ilk kurulum:
+
+  python -m venv .venv
+  .\.venv\Scripts\Activate.ps1
+  python -m pip install -r requirements.txt
+  docker compose up -d
+
+Bagimliliklar kurulup Kafka hazir olduktan sonra uc ayri PowerShell terminali
+acip her birinde proje kokunde kalin.
+
+Terminal 1 - consumer:
+
+  .\.venv\Scripts\Activate.ps1
+  python -u -m src.streaming.consumer
+
+Terminal 2 - CSV'nin tamamini sirayla ve surekli gonderen producer:
+
+  .\.venv\Scripts\Activate.ps1
+  python -u -m src.streaming.producer --loop --delay-seconds 1
+
+Tam CSV'yi yalnizca bir tur gondermek icin --loop parametresini cikarin:
+
+  python -u -m src.streaming.producer
+
+Kisa test:
+
+  python -u -m src.streaming.producer --max-rows 5 --delay-seconds 0
+
+Terminal 3 - HTTP API:
+
+  .\.venv\Scripts\Activate.ps1
+  python -m uvicorn src.api.main:app --reload --host 127.0.0.1 --port 8000
+
+Tahminleri logs/predictions.jsonl dosyasinda; producer gonderimlerini ve consumer
+sonuclarini ilgili terminal pencerelerinde izleyin. Servisleri durdurmak icin
+producer, consumer ve API terminallerinde Ctrl+C kullanin. Kafka altyapisini
+durdurmak icin proje kokunde docker compose stop komutunu calistirin.
+
+Yaygin baslangic kontrolleri:
+  - data/creditcard.csv dosyasinin mevcut oldugunu kontrol edin.
+  - notebooks/ altinda model, iki scaler ve threshold artefaktlarinin bulundugunu
+    kontrol edin.
+  - docker compose ps ile Kafka/ZooKeeper konteynerlerinin durumuna bakin.
+  - Kafka host portu localhost:9092, API portu 127.0.0.1:8000 olmalidir.
+  - Consumer'i producer'dan once baslatmak, ilk gonderilen kayitlarin dinlenmesini
+    kolaylastirir.
+
+
+10. TESTLER
+-----------
+Proje kokunde sanal ortam aktifken:
+
+  python -m unittest discover -s tests -v
+
+Test kapsamindaki ana davranislar:
+  - Model ozelliklerinin sayisi ve kesin sirasi, Amount/Time olceklemesi.
+  - Eksik/sonlu olmayan girdi ve uyumsuz model girdi boyutunun reddi.
+  - Producer mesajinda Class olmamasi ve tam CSV satir dongusunun test edilmesi.
+  - Consumer log olayinin JSONL dosyasina ve stdout'a yazilmasi.
+
+Testler Kafka broker'ina baglanmadan sahte producer/model ve bellek ici dosya
+nesneleri kullanir. Bu nedenle unit testlerin gecmesi, Docker/Kafka aginin veya
+harici model artefaktlarinin canli ortamda erisilebilir oldugunu tek basina
+dogrulamaz.
+
+
+11. BILINEN SINIRLAR VE DIKKAT EDILECEKLER
+------------------------------------------
+- CSV ve model artefaktlari yerel proje dosyalaridir; Git deposunda bulunmayabilir.
+- Notebook'taki kodla aciklayici markdown arasinda SMOTE orani farki vardir:
+  calisan kod 0.20 kullanir.
+- Notebook bir F1-tabanli esik hesaplarken daha sonraki hucrede eşiği 0.30'a
+  sabitler. Kaydedilen dosya ve uygulama icin son atama belirleyicidir.
+- Producer gonderim hatasinda satiri loglayip sonraki satira devam eder; kaynak
+  CSV satirlari ile Kafka offset'leri birebir ayni sayilar degildir.
+- Kafka consumer'in auto_offset_reset="earliest" ayari her yeniden baslatmada
+  bastan okuma garantisi vermez; consumer group'un commit edilmis offset'i varsa
+  o offset kullanilir.
+- Consumer'in JSON deserializer'i gecersiz JSON baytlarini decode ederken hata
+  firlatabilir; bu hata, sema/gecerli ozellik icin yazilan invalid olay yolundan
+  once olusur.
+- Bu uygulama performans/izleme, guvenlik, erisim kontrolu, kalici olay deposu,
+  olceklenebilir broker kumesi veya insan onayli finansal karar sureci saglamaz.
+- Kafka Compose taniminda ZooKeeper tabanli broker kullanilir; ZooKeeper host
+  portu yayinlanmaz.
+- Prediction logu ham islem ozelliklerini icermese de zaman, Kafka offset'i ve
+  tahmin sonucu gibi operasyonel metaveri icerir; dosya erisimini uygun yonetin.
+
+
+12. VERI AKISININ KISA OZETI
+----------------------------
+creditcard.csv
+    -> producer (Time, V1-V28, Amount; Class disarida)
+    -> Kafka transactions / port 9092
+    -> consumer + DataModel dogrulamasi
+    -> FraudPredictor (Amount/Time scaler + ozellik sirasi + model + threshold)
+    -> terminal ve logs/predictions.jsonl
+
+Alternatif tek-islem yolu:
+HTTP istemcisi
+    -> POST /predict / port 8000
+    -> DataModel dogrulamasi
+    -> ayni FraudPredictor
+    -> JSON tahmin yaniti
+
+Bu belge mevcut kodun davranisini aciklar; uygulamanin calisan mantigini veya
+konfigurasyonunu degistirmez.

@@ -1,0 +1,49 @@
+MLOps Risk Engine - Correction Report
+Date: 2026-12-06
+
+Model input contract
+--------------------
+The training notebook scales Amount and Time, removes the raw columns, and leaves
+the model input ordered as V1 through V28, scaled_Amount, scaled_Time (30 values).
+The shared predictor now enforces this contract, checks the loaded model input width,
+validates required finite numeric values, and uses the existing scaler/model/threshold
+artifacts from the notebooks directory.
+
+Changes made
+------------
+- Fixed the producer dataset path to resolve from the project root.
+- Producer payloads now contain only Time, V1-V28, and Amount; the Class target is
+  excluded to prevent target leakage.
+- Added producer row-limit and delay options for short Kafka smoke tests.
+- Added an opt-in producer replay loop that reads the full CSV sequentially and
+  restarts at the first row until interrupted.
+- Added a shared inference component so the API and Kafka consumer apply identical
+  preprocessing, feature order, model, and threshold.
+- Kafka consumer now validates messages and emits fraud probability/classification;
+  malformed messages are reported and acknowledged so they do not block the stream.
+- Consumer and API use the Pydantic v2 serialization API used by this environment.
+- Updated Kafka JSON serialization to kafka-python 3.x serializer interfaces and
+  raised the minimum Kafka client version to avoid the Python 3.14 selector failure.
+- Consumer now writes timestamped prediction/invalid-message events to
+  `logs/predictions.jsonl`, flushes each event for live tailing, and ignores the
+  generated log directory in Git.
+- Corrected model artifact loading paths and removed duplicated API inference code.
+- Updated dependencies and README run instructions to reflect TensorFlow/Keras,
+  Kafka startup, and the actual model input contract.
+- Added focused unit tests for feature ordering, scaling, thresholding, model shape,
+  missing input values, producer payload filtering, continuous replay, and log output.
+
+Validation
+----------
+- Unit tests: 9 passed.
+- Python compile check: passed.
+- Loaded the saved model/scalers/threshold and ran one real CSV row successfully;
+  the model accepted the expected 30-feature input.
+- API endpoint function smoke test passed with the same real CSV row and saved
+  artifacts. The live HTTP POST endpoint also returned status 200.
+- Kafka end-to-end test passed locally; full-CSV replay is now running sequentially
+  and the consumer group remains caught up with zero lag.
+- Kafka client upgraded to kafka-python 3.0.13; the active consumer remained running
+  after the smoke test without the prior Python 3.14 selector error.
+- Confirmed live JSONL logging at `logs/predictions.jsonl`; events through offset 309
+  were printed and flushed to the file immediately.
