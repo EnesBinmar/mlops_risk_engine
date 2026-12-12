@@ -117,26 +117,71 @@ if __name__ == "__main__":
 
 
 # ---------------------------------------------------------------------------
-# Dosya özeti ve çalıştırma parametreleri
+# Dosyanin amaci, kod bolumleri ve calistirma parametreleri
 # ---------------------------------------------------------------------------
-# Bu modül data/creditcard.csv dosyasını satır sırasını koruyarak okur ve
-# transactions Kafka konusuna işlem mesajları yollar. Class etiketi gönderilmez.
-# PROJECT_ROOT ve DATA_PATH, çalışma dizininden bağımsız proje/veri yolu sağlar.
-# TOPIC konu adıdır; STREAM_DELAY_SECONDS varsayılan mesaj aralığıdır.
+# GENEL AKIS
+# Bu dosya data/creditcard.csv dosyasindaki islemleri okuyup her satiri bir
+# JSON mesaji olarak localhost'taki Kafka broker'ina, "transactions" konusuna
+# gonderir. Mesajdaki alanlar RAW_FEATURE_COLUMNS ile sinirlidir; CSV'de varsa
+# "Class" gibi hedef etiketi bu listeye dahil olmadigi icin gonderilmez.
 #
-# JsonSerializer.serialize(topic, headers, data), Kafka istemcisinin verdiği
-# mesajı UTF-8 JSON baytlarına dönüştürür; topic ve headers arayüz gereği alınır.
-# create_producer() localhost:9092 broker'ına onaylı ve yeniden denemeli bir
-# KafkaProducer kurar ve nesnesini döndürür.
-# build_transaction(row), pandas satırında Time, V1-V28 ve Amount alanlarını
-# kontrol eder, float değerlere çevirerek sözlük döndürür; eksik alan ValueError
-# üretir.
-# stream_transactions(max_rows=None, delay_seconds=1, repeat=False):
-#   max_rows CSV'den alınacak satır sayısını sınırlar (None: tamamı);
-#   delay_seconds mesajlar arasındaki beklemedir (0: bekleme yok);
-#   repeat=True seçili satırları dosya başından sürekli yeniden oynatır.
-#   Fonksiyon bir değer döndürmez; mesajları gönderir, gönderim metadata'sını
-#   terminale yazar ve çıkarken producer'ı flush edip kapatır. Ctrl+C durdurur.
-# Komut satırı seçenekleri: --max-rows, --delay-seconds ve sürekli tekrar için
-# --loop. Hiçbir seçenek verilmezse dosyanın tamamı bir kez, varsayılan aralıkla
-# gönderilir.
+# ITHALATLAR VE SABITLER
+# argparse komut satiri seceneklerini tanimlar; json veriyi JSON metnine cevirir;
+# time mesajlar arasinda beklemeyi saglar; Path dosya yollarini kurar.
+# Any, serializer metodunun genel veri tipini belirtir. pandas CSV'yi okumak ve
+# satirlarla calismak, KafkaProducer mesaj gondermek, KafkaError gonderim
+# hatalarini yakalamak, Serializer ise JSON serializer arayuzunu uygulamak
+# icin kullanilir. RAW_FEATURE_COLUMNS, modelin bekledigi ham alanlari ortak
+# kaynaktan alir.
+# PROJECT_ROOT proje kokunu, DATA_PATH CSV dosyasinin yolunu, TOPIC Kafka konu
+# adini, STREAM_DELAY_SECONDS varsayilan mesaj araligini belirtir.
+#
+# JsonSerializer.serialize(topic, headers, data)
+# Kafka istemcisi bu metodu her mesaj degerini serilestirmek icin cagirir.
+# data json.dumps ile JSON metnine, ardindan UTF-8 bytes degerine donusturulur.
+# topic ve headers, Kafka Serializer arayuzunun metod imzasi geregi bulunur;
+# bu uygulamada serilestirme icin kullanilmazlar.
+#
+# create_producer()
+# localhost:9092 adresindeki Kafka broker'ina baglanacak KafkaProducer'i kurar.
+# value_serializer, her mesaj degerinin JsonSerializer ile kodlanmasini saglar.
+# acks="all", gonderimin broker tarafinda onaylanmasini ister; retries ve
+# retry_backoff_ms, gonderim basarisizliginda yeniden deneme davranisini ayarlar.
+# Fonksiyon kurulan producer nesnesini dondurur.
+#
+# build_transaction(row)
+# Pandas DataFrame'indeki tek bir satiri alir. RAW_FEATURE_COLUMNS icindeki
+# zorunlu sutunlardan biri yoksa eksik sutun adlarini iceren ValueError firlatir.
+# Tum gerekli degerleri float'a cevirip sutun adlarini anahtar olarak kullanan
+# bir sozluk dondurur; bu sozluk Kafka'ya gonderilecek tek islem mesajidir.
+#
+# stream_transactions(max_rows=None, delay_seconds=1, repeat=False)
+# 1. max_rows verilmis ama sifir veya negatifse, ya da delay_seconds negatifse
+#    ValueError firlatir. CSV dosyasi yoksa FileNotFoundError firlatir.
+# 2. pd.read_csv dosyayi okur. max_rows verildiyse yalnizca o kadar satir alir;
+#    None ise dosyanin tamamini okur. Okunan satir sayisi terminale yazilir.
+# 3. Kafka producer olusturulur ve satirlar sirasiyla dolasilir. Her satir
+#    build_transaction ile mesaja cevrilir, producer.send ile TOPIC'e gonderilir.
+#    .get(timeout=10), gonderim sonucunu ve metadata'yi en fazla 10 saniye bekler.
+# 4. KafkaError olusursa hata satir numarasiyla yazilir ve sonraki satira gecilir.
+#    Basarili gonderimde topic, partition ve offset bilgileri yazilir; ardindan
+#    delay_seconds kadar beklenir (0 verilirse bekleme yapilmaz).
+# 5. repeat=False ise bir turdan sonra dongu biter. repeat=True ise satirlar
+#    dosyanin basindan yeniden gonderilir. Ctrl+C (KeyboardInterrupt) yakalanip
+#    kullaniciya durdurma mesaji gosterilir.
+# 6. Normal bitis, Ctrl+C veya baska bir hata durumunda finally calisir:
+#    producer.flush() bekleyen mesajlari tamamlamaya calisir, producer.close()
+#    producer'i kapatir. Ic ice finally kullanimi, flush hata verse bile close'un
+#    cagrilmasini saglar. Fonksiyon bir deger dondurmez.
+#
+# KOMUT SATIRI GIRIS NOKTASI
+# if __name__ == "__main__" blogu, dosya dogrudan program olarak calistirildiginda
+# calisir; baska bir modul tarafindan import edildiginde argumanlari okumaz ve
+# akis baslatmaz. argparse su secenekleri sunar:
+# --max-rows N, CSV'den gonderilecek satir sayisini sinirlar (varsayilan: hepsi);
+# --delay-seconds S, mesajlar arasindaki saniye cinsinden gecikmeyi belirler
+# (varsayilan: STREAM_DELAY_SECONDS);
+# --loop, action="store_true" oldugu icin verilmisse repeat=True yapar ve secilen
+# satirlarin surekli yeniden oynatilmasini saglar (varsayilan: kapali).
+# Argumanlar parse edildikten sonra stream_transactions'a aktarilir. Secenek
+# verilmezse dosyanin tamami bir kez ve varsayilan gecikmeyle gonderilir.
