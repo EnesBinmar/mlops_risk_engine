@@ -2,7 +2,8 @@
 
 Real-time credit-card fraud detection with Kafka, a TensorFlow/Keras model, and
 a FastAPI prediction endpoint. The Kafka consumer and HTTP API share the same
-input validation, feature preprocessing, model, and decision threshold.
+input validation, feature preprocessing, model, and decision threshold. Actually this project design for
+real streaming data but we just have this prepared creditcard.csv data so we build project on it.
 
 ## How it works
 
