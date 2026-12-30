@@ -4,7 +4,8 @@ MLOPS RISK ENGINE - PROJE DOKUMANTASYONU
 1. PROJENIN AMACI
 -----------------
 Bu proje, kredi karti islemlerini ikili siniflandirma yapan egitilmis bir
-TensorFlow/Keras modeliyle puanlar. Ayni tahmin mantigina iki yoldan ulasilir:
+TensorFlow/Keras modeliyle puanlar. Puanlama yaparken kullanilan veri seti hazır bir veri setidir. 
+Ayni tahmin mantigina iki yoldan ulasilir:
 
 1) Kafka akisi: CSV producer'i islemleri Kafka'ya yollar; consumer mesajlari
    dogrular, modelden tahmin alir ve sonucu terminale ve JSONL log dosyasina yazar.
